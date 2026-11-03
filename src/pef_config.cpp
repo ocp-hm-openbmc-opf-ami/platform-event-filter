@@ -1280,31 +1280,7 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
 
             eventFilterTblIface->register_property(
                 "EventFilterTableEntry", entryIds,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
-                    for (const auto& entry : value)
-                    {
-                        if (entry == 0x00)
-                        {
-                            PEF_DBG("EventFilterTableEntry invalid zero entry");
-                            phosphor::logging::log<
-                                phosphor::logging::level::ERR>(
-                                "Invalid EventFilterTableEntry");
-                            return false;
-                        }
-                        if (entry > eventFilterTableMaxEntry)
-                        {
-                            PEF_DBG("EventFilterTableEntry invalid value="
-                                    << static_cast<int>(entry));
-                            phosphor::logging::log<
-                                phosphor::logging::level::ERR>(
-                                "Invalid EventFilterTableEntry: exceeds maximum");
-                            return false;
-                        }
-                    }
-                    property = value;
-                    return true;
-                });
+                sdbusplus::asio::PropertyPermission::readOnly);
             eventFilterTblIface->register_property(
                 "FilterConfig", filterConfig,
                 [](const std::vector<uint8_t>& value,
