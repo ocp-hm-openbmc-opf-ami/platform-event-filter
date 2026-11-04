@@ -1699,7 +1699,7 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                 sdbusplus::asio::PropertyPermission::readOnly);
             alertPolicyTblIface->register_property(
                 "AlertStingkey", alertStingKeys,
-                sdbusplus::asio::PropertyPermission::readOnly);
+                sdbusplus::asio::PropertyPermission::readWrite);
 
             alertPolicyTblIface->initialize(true);
         }
