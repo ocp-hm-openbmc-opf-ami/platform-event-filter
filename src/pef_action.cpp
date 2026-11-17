@@ -1700,8 +1700,11 @@ static void pefTask(const uint16_t& recId, const uint8_t& senType,
     eveMsg.sensorType = senType;
     eveMsg.eventType = eveType;
     eveMsg.sensorNum = senNum;
-    eveMsg.generatorId1 = ((genId >> 8) & 0xff);
-    eveMsg.generatorId2 = (genId & 0xff);
+    // The SEL record stores Generator ID little-endian: byte 1 (slave
+    // address / software ID) is the low byte and byte 2 (channel/LUN) is the
+    // high byte, which is the order the Event Filter Table matches on.
+    eveMsg.generatorId1 = (genId & 0xff);
+    eveMsg.generatorId2 = ((genId >> 8) & 0xff);
     eveMsg.eventData[0] = eveData1;
     eveMsg.eventData[1] = eveData2;
     eveMsg.eventData[2] = eveData3;
