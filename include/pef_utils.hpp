@@ -79,6 +79,59 @@ struct pefDestSelector
     uint8_t DestinationType;
 };
 
+// IPMI alert policy actions (Alert Policy Table entry, policy number bits[2:0])
+enum AlertPolicyAction : uint8_t
+{
+    alertPolicyAlways = 0,
+    alertPolicyPrevSuccessNextEntry = 1,
+    alertPolicyPrevSuccessStop = 2,
+    alertPolicyPrevSuccessNextChannel = 3,
+    alertPolicyPrevSuccessNextDestType = 4,
+};
+
+static constexpr uint8_t alertPolicyActionMask = 0x07;
+
+enum class AlertPolicyDecision
+{
+    send,
+    skip,
+    stop,
+};
+
+// Outcome of the previous alert sent within the same policy set
+struct AlertPolicyState
+{
+    bool prevSuccess = false;
+    uint8_t prevChannel = 0xFF;
+    uint8_t prevDestType = 0xFF;
+};
+
+inline static AlertPolicyDecision evaluateAlertPolicy(
+    uint8_t policyAction, uint8_t channel, uint8_t destType,
+    const AlertPolicyState& state)
+{
+    if (!state.prevSuccess)
+    {
+        return AlertPolicyDecision::send;
+    }
+
+    switch (policyAction & alertPolicyActionMask)
+    {
+        case alertPolicyPrevSuccessNextEntry:
+            return AlertPolicyDecision::skip;
+        case alertPolicyPrevSuccessStop:
+            return AlertPolicyDecision::stop;
+        case alertPolicyPrevSuccessNextChannel:
+            return (state.prevChannel == channel) ? AlertPolicyDecision::skip
+                                                  : AlertPolicyDecision::send;
+        case alertPolicyPrevSuccessNextDestType:
+            return (state.prevDestType == destType) ? AlertPolicyDecision::skip
+                                                    : AlertPolicyDecision::send;
+        default:
+            return AlertPolicyDecision::send;
+    }
+}
+
 inline static std::string retrieveSensorTypeFromPath(const std::string& path,
                                                      uint8_t /*sensorType*/)
 {

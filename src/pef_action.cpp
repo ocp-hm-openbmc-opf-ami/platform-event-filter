@@ -20,6 +20,7 @@
 #include <snmp.hpp>
 #include <snmp_notification.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -827,6 +828,8 @@ static uint16_t sendSmtpAlert(struct EventMsgData* eveMsg,
                 }
                 else
                 {
+                    // Not queued: report failure so alert policy sees it
+                    mailstatus = 1;
                     phosphor::logging::log<phosphor::logging::level::ERR>(
                         "SMTP alert failed and retry queue rejected "
                         "request",
@@ -891,6 +894,8 @@ static std::vector<AlertPolicyTbl> checkAlertPoicyTbl(int alertPolicyNo)
                       std::vector<std::string>{});
         auto reply = conn->call(method);
         reply.read(policyObjs);
+        // Policy actions depend on entry order, so don't rely on mapper order
+        std::sort(policyObjs.begin(), policyObjs.end());
     }
     catch (const sdbusplus::exception_t& e)
     {
@@ -1188,6 +1193,7 @@ static void performPefAction(
             Alertpolicy = checkAlertPoicyTbl(AlertpolNum);
             if (0 != Alertpolicy.size())
             {
+                AlertPolicyState policyState;
                 for (size_t policyIdx = 0; policyIdx < Alertpolicy.size();
                      ++policyIdx)
                 {
@@ -1296,6 +1302,19 @@ static void performPefAction(
                                                          e.what()));
                             continue;
                         }
+
+                        const auto decision = evaluateAlertPolicy(
+                            AlertPlyTbl.PolicyAction, AlertPlyTbl.ChannelNo,
+                            pefDestInfo.DestinationType, policyState);
+                        if (decision == AlertPolicyDecision::stop)
+                        {
+                            break;
+                        }
+                        if (decision == AlertPolicyDecision::skip)
+                        {
+                            continue;
+                        }
+
                         if (pefDestInfo.DestinationType == 3)
                         {
                             if (pefcfgInfo.PEFControl & 0x02)
@@ -1366,6 +1385,13 @@ static void performPefAction(
                             (pefDestInfo.DestinationType != 2) &&
                             (pefDestInfo.DestinationType != 3))
                         {}
+                        else
+                        {
+                            policyState.prevSuccess = (alertStatus == 0);
+                            policyState.prevChannel = AlertPlyTbl.ChannelNo;
+                            policyState.prevDestType =
+                                pefDestInfo.DestinationType;
+                        }
                     }
                     else
                     {}
