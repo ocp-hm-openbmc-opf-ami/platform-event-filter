@@ -849,7 +849,8 @@ static uint16_t sendSmtpAlert(struct EventMsgData* eveMsg,
         {
             auto sendAlert = conn->new_method_call(mailService, mailObjPath,
                                                    mailIface, sendMailMethod);
-            sendAlert.append(alertSubject.c_str(), alertBody.c_str());
+            sendAlert.append(smtpMailID.c_str(), alertSubject.c_str(),
+                             alertBody.c_str());
             auto replyStatus = conn->call(sendAlert);
             if (replyStatus.is_method_error())
             {

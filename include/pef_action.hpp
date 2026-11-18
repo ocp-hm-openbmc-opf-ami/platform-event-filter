@@ -102,7 +102,7 @@ std::string destObjBase =
 static constexpr const char* mailService = "xyz.openbmc_project.mail";
 static constexpr const char* mailObjPath = "/xyz/openbmc_project/mail/alert";
 static constexpr const char* mailIface = "xyz.openbmc_project.mail.alert";
-static constexpr const char* sendMailMethod = "SendMail";
+static constexpr const char* sendMailMethod = "ForgotPassSendMail";
 /*pendtask*/
 constexpr const char* pendtaskService = "xyz.openbmc_project.Pendtask";
 constexpr const char* pendtaskPath = "/xyz/openbmc_project/Pendtask/pef";
