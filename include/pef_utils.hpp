@@ -3,8 +3,11 @@
 #include <sdbusplus/asio/connection.hpp>
 #include <sdbusplus/asio/object_server.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <string>
+#include <vector>
 
 constexpr auto PROP_INTF = "org.freedesktop.DBus.Properties";
 constexpr auto METHOD_GET = "Get";
@@ -157,4 +160,66 @@ inline static std::string getSensorNameFromPath(const std::string& path)
         return path;
     }
     return path.substr(nameStart + 1);
+}
+
+// Event Filter Table entry, Filter Configuration byte (IPMI spec, table
+// 17-2): bit 7 enables the filter and bits [6:5] hold the filter type, where
+// 00b is software configurable and 10b is manufacturer pre-configured.
+// A manufacturer pre-configured filter is defined at build time. Software
+// may only enable or disable it (bit 7 of FilterConfig); its type and every
+// other field of the entry must stay as they are.
+static constexpr uint8_t filterConfigTypeMask = 0x60;
+static constexpr uint8_t filterConfigPreconfigured = 0x40;
+
+inline static bool isPreconfiguredFilter(uint8_t filterConfig)
+{
+    return (filterConfig & filterConfigTypeMask) == filterConfigPreconfigured;
+}
+
+// Checks a new FilterConfig array against the current one: only the enable
+// bit of an existing entry can change, never its type. An entry added by a
+// longer array is software configurable, and a shorter array can't drop a
+// manufacturer pre-configured entry.
+inline static bool isFilterConfigWriteAllowed(
+    const std::vector<uint8_t>& value, const std::vector<uint8_t>& current)
+{
+    for (size_t i = 0; i < value.size(); ++i)
+    {
+        const uint8_t currentConfig = i < current.size() ? current[i] : 0;
+        if (((value[i] ^ currentConfig) & filterConfigTypeMask) != 0)
+        {
+            return false;
+        }
+    }
+    for (size_t i = value.size(); i < current.size(); ++i)
+    {
+        if (isPreconfiguredFilter(current[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Checks a write to an event filter field other than FilterConfig. Every
+// field of a manufacturer pre-configured entry must keep its value, and the
+// entry can't be dropped by a shorter array. Other entries are not checked.
+// filterConfig is the current FilterConfig of the same list.
+template <typename T>
+inline static bool isPreconfiguredEntryUnchanged(
+    const std::vector<uint8_t>& filterConfig, const std::vector<T>& value,
+    const std::vector<T>& current)
+{
+    for (size_t i = 0; i < filterConfig.size(); ++i)
+    {
+        if (!isPreconfiguredFilter(filterConfig[i]))
+        {
+            continue;
+        }
+        if (i >= value.size() || (i < current.size() && value[i] != current[i]))
+        {
+            return false;
+        }
+    }
+    return true;
 }
