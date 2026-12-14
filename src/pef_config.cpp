@@ -951,6 +951,53 @@ void updateLanParamConfigValue(
     out << data.dump(4);
 }
 
+namespace
+{
+
+// Accepts every value, for properties that have no checks of their own
+struct AcceptAnyValue
+{
+    template <typename T>
+    bool operator()(const T& /*value*/) const
+    {
+        return true;
+    }
+};
+
+// Registers a writable event filter property other than FilterConfig.
+// A write is rejected when it changes a manufacturer pre-configured entry,
+// because software may only enable or disable such an entry (FilterConfig
+// bit 7). validate() then applies the checks of the property itself.
+// The setter is built here for every property because register_property()
+// moves from the setter it is given, so one setter can't be shared.
+template <typename T, typename Validate = AcceptAnyValue>
+void registerEventFilterProperty(
+    sdbusplus::asio::dbus_interface& iface,
+    const std::shared_ptr<const std::vector<uint8_t>>& filterConfig,
+    const std::string& name, const std::vector<T>& initialValue,
+    Validate validate = {})
+{
+    iface.register_property(
+        name, initialValue,
+        [filterConfig,
+         validate](const std::vector<T>& value, std::vector<T>& property) {
+            if (!isPreconfiguredEntryUnchanged(*filterConfig, value, property))
+            {
+                phosphor::logging::log<phosphor::logging::level::ERR>(
+                    "Pre-configured filter entry can't be modified");
+                return false;
+            }
+            if (!validate(value))
+            {
+                return false;
+            }
+            property = value;
+            return true;
+        });
+}
+
+} // namespace
+
 void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                         sdbusplus::asio::object_server& objectServer)
 {
@@ -1280,35 +1327,26 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
 
             eventFilterTblIface->register_property(
                 "EventFilterTableEntry", entryIds,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
-                    for (const auto& entry : value)
-                    {
-                        if (entry == 0x00)
-                        {
-                            PEF_DBG("EventFilterTableEntry invalid zero entry");
-                            phosphor::logging::log<
-                                phosphor::logging::level::ERR>(
-                                "Invalid EventFilterTableEntry");
-                            return false;
-                        }
-                        if (entry > eventFilterTableMaxEntry)
-                        {
-                            PEF_DBG("EventFilterTableEntry invalid value="
-                                    << static_cast<int>(entry));
-                            phosphor::logging::log<
-                                phosphor::logging::level::ERR>(
-                                "Invalid EventFilterTableEntry: exceeds maximum");
-                            return false;
-                        }
-                    }
-                    property = value;
-                    return true;
-                });
+                sdbusplus::asio::PropertyPermission::readOnly);
+            // Current FilterConfig of this list. Only the FilterConfig setter
+            // below updates it, so it always matches the property and tells
+            // the other setters which entries are manufacturer pre-configured.
+            auto liveFilterConfig =
+                std::make_shared<std::vector<uint8_t>>(filterConfig);
+
             eventFilterTblIface->register_property(
                 "FilterConfig", filterConfig,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+                [liveFilterConfig](const std::vector<uint8_t>& value,
+                                   std::vector<uint8_t>& property) {
+                    // Software may only enable/disable a filter, so the type
+                    // of an entry can't change and a pre-configured entry
+                    // can't be added or dropped.
+                    if (!isFilterConfigWriteAllowed(value, property))
+                    {
+                        phosphor::logging::log<phosphor::logging::level::ERR>(
+                            "FilterConfig type change is not allowed");
+                        return false;
+                    }
                     for (const auto& config : value)
                     {
                         // Check bits[4:0] are reserved and must be 0
@@ -1337,12 +1375,12 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                         }
                     }
                     property = value;
+                    *liveFilterConfig = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "EvtFilterAction", evtFilterAction,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+            registerEventFilterProperty(
+                *eventFilterTblIface, liveFilterConfig, "EvtFilterAction",
+                evtFilterAction, [](const std::vector<uint8_t>& value) {
                     for (const auto& action : value)
                     {
                         if (action > evtFilterActionMaxValue)
@@ -1353,13 +1391,11 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                             return false;
                         }
                     }
-                    property = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "AlertPolicyNum", alertPolicyNum,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+            registerEventFilterProperty(
+                *eventFilterTblIface, liveFilterConfig, "AlertPolicyNum",
+                alertPolicyNum, [](const std::vector<uint8_t>& value) {
                     for (const auto& policyNum : value)
                     {
                         if (policyNum > alertPolicyNumMaxValue)
@@ -1370,13 +1406,11 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                             return false;
                         }
                     }
-                    property = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "EventSeverity", eventSeverity,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+            registerEventFilterProperty(
+                *eventFilterTblIface, liveFilterConfig, "EventSeverity",
+                eventSeverity, [](const std::vector<uint8_t>& value) {
                     for (const auto& severity : value)
                     {
                         if ((((~severity) + 1) & severity) != severity ||
@@ -1388,19 +1422,15 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                             return false;
                         }
                     }
-                    property = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "GenIDByte1", genIdByte1,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "GenIDByte2", genIdByte2,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "SensorType", sensorType,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "GenIDByte1", genIdByte1);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "GenIDByte2", genIdByte2);
+            registerEventFilterProperty(
+                *eventFilterTblIface, liveFilterConfig, "SensorType",
+                sensorType, [](const std::vector<uint8_t>& value) {
                     for (const auto& type : value)
                     {
                         if (type == 0x00 || type == 0xFF)
@@ -1424,13 +1454,11 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                             return false;
                         }
                     }
-                    property = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "SensorNum", sensorNum,
-                [](const std::vector<uint8_t>& value,
-                   std::vector<uint8_t>& property) {
+            registerEventFilterProperty(
+                *eventFilterTblIface, liveFilterConfig, "SensorNum", sensorNum,
+                [](const std::vector<uint8_t>& value) {
                     std::shared_ptr<SensorNumMap> sensorNumMapPtr;
                     ::details::getSensorNumMap(sensorNumMapPtr);
                     if (!sensorNumMapPtr)
@@ -1455,42 +1483,31 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                             return false;
                         }
                     }
-                    property = value;
                     return true;
                 });
-            eventFilterTblIface->register_property(
-                "EventTrigger", eventTrigger,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData1OffsetMask", eventData1OffsetMask,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData1ANDMask", eventData1AndMask,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData1Cmp1", eventData1Cmp1,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData1Cmp2", eventData1Cmp2,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData2ANDMask", eventData2AndMask,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData2Cmp1", eventData2Cmp1,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData2Cmp2", eventData2Cmp2,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData3ANDMask", eventData3AndMask,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData3Cmp1", eventData3Cmp1,
-                sdbusplus::asio::PropertyPermission::readWrite);
-            eventFilterTblIface->register_property(
-                "EventData3Cmp2", eventData3Cmp2,
-                sdbusplus::asio::PropertyPermission::readWrite);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventTrigger", eventTrigger);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData1OffsetMask",
+                                        eventData1OffsetMask);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData1ANDMask", eventData1AndMask);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData1Cmp1", eventData1Cmp1);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData1Cmp2", eventData1Cmp2);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData2ANDMask", eventData2AndMask);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData2Cmp1", eventData2Cmp1);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData2Cmp2", eventData2Cmp2);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData3ANDMask", eventData3AndMask);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData3Cmp1", eventData3Cmp1);
+            registerEventFilterProperty(*eventFilterTblIface, liveFilterConfig,
+                                        "EventData3Cmp2", eventData3Cmp2);
 
             eventFilterTblIface->initialize(true);
         }
@@ -1699,7 +1716,7 @@ void parsePefConfToDbus(std::shared_ptr<sdbusplus::asio::connection> conn,
                 sdbusplus::asio::PropertyPermission::readOnly);
             alertPolicyTblIface->register_property(
                 "AlertStingkey", alertStingKeys,
-                sdbusplus::asio::PropertyPermission::readOnly);
+                sdbusplus::asio::PropertyPermission::readWrite);
 
             alertPolicyTblIface->initialize(true);
         }
